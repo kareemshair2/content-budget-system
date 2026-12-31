@@ -84,7 +84,18 @@
 3. افتح النظام مرة واحدة لتحميل البيانات الأولية وإنشاء الشيتات.
 4. نفّذ سيناريوهات القبول 1-12 على البيئة المنشورة وسجل النتائج.
 
+## 4) اختبارات حيّة على البيئة المنشورة ✅
+تم تنفيذها فعلياً بعد ضبط رابط Web App في `js/config.js` ونشر الـ Web App بصلاحية `Anyone`:
+
+- **تحميل الموقع المنشور** (`https://kareemshair2.github.io/content-budget-system/`): `index.html`, `css/styles.css`, `js/*.js`, وكل ملفات الخطوط السبعة → `200 OK`.
+- **تشغيل الواجهة في Chrome Headless**: لا توجد أخطاء Console، وظهرت حالة `متصل بقاعدة البيانات` مع عرض البيانات الأولية فعلياً من Google Sheets.
+- **اختبار كل الـ Actions الحيّة (13/13 ناجح)**:
+  `health`, `getInitialData`, `getDashboardData`, `getCategories`, `addCategory`, `updateCategory`, `deleteCategory`, `addItem`, `updateItem`, `deleteItem`, `updateItemCost`, `reorderCategories`, `reorderItems`.
+- **التحقق من الحساب**: `unit_cost = 12.5, quantity = 3` → `total_cost = 37.5`، وبعد `updateItemCost(7, 4)` → `total_cost = 28`.
+- **التحقق من التحقق من المدخلات**: `addCategory` باسم فارغ رُفض برسالة `اسم التصنيف مطلوب.`.
+- **دورة CRUD كاملة** على تصنيف/بند مؤقتين ثم حذفهما (Soft delete) مع التأكد من عودة عدد التصنيفات وإجمالي الميزانية كما كانا.
+
 ## النتيجة
-- كود الواجهة: **PASS (Syntax + Static Integration Review)**
-- كود الباك إند: **PASS (Code Review against requirements)**
-- اختبار end-to-end الحي مع Google Sheets: **يتطلب تنفيذ المستخدم بعد وضع رابط الـ Web App** (لا يمكن تنفيذه بدون حساب Google/نشر فعلي من هذه البيئة).
+- كود الواجهة: **PASS (Syntax + Static Integration + Browser Runtime)**
+- كود الباك إند: **PASS (Code Review + Live API Tests 13/13)**
+- اختبار end-to-end الحي مع Google Sheets: **PASS**
