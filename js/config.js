@@ -4,7 +4,7 @@
  */
 window.APP_CONFIG = {
   // Replace with your deployed Google Apps Script Web App URL:
-  API_URL: "https://script.google.com/macros/s/AKfycby9VXipX0JHhJZCaU0-ACiYbWZ_gWL-77_t8d77IN6fXQyCZeZN3s6r-R_BTGIp7iaENA/exec",
+  API_URL: "https://script.google.com/macros/s/AKfycby7rfspBttDd4N5AWE3mCGgcb9Q32_eWg_vRE6hjhaRB1tPH7iSEhLaUwH79wZP_Ia5OQ/exec",
 
   // App metadata
   APP_NAME: "نظام إدارة ميزانية المحتوى",
