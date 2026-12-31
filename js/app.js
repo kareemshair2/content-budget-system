@@ -7,10 +7,13 @@
 
   // -------------------- State --------------------
   const state = {
+    projects: [],   // {project_id, project_name, event_date, location, notes, ...}
     categories: [], // {category_id, category_name, display_order, is_active, items:[]}
     loading: false,
     connection: "checking", // checking | ok | error | local
     lastUpdated: null,
+    currentProjectId: null,
+    currentPage: "dashboard",
     search: {
       categories: "",
       summary: "",
@@ -171,7 +174,34 @@
     };
   }
 
+  function normalizeProject(raw) {
+    return {
+      project_id: String(raw.project_id || raw.id || ""),
+      project_name: String(raw.project_name || raw.name || ""),
+      event_date: String(raw.event_date || ""),
+      location: String(raw.location || ""),
+      notes: String(raw.notes || ""),
+      display_order: Number(raw.display_order ?? 0),
+      is_active: raw.is_active !== false && raw.is_active !== "FALSE" && raw.is_active !== 0,
+      created_at: raw.created_at || "",
+      updated_at: raw.updated_at || "",
+    };
+  }
+
   // -------------------- Derived data --------------------
+  function getActiveProjects() {
+    return state.projects
+      .filter(p => p.is_active)
+      .sort((a, b) => {
+        const da = a.event_date || "9999-99-99";
+        const db = b.event_date || "9999-99-99";
+        return da.localeCompare(db) || (a.display_order - b.display_order) || a.project_name.localeCompare(b.project_name, "ar");
+      });
+  }
+  function getCurrentProject() {
+    if (!state.currentProjectId) return null;
+    return state.projects.find(p => p.project_id === state.currentProjectId) || null;
+  }
   function getActiveCategories() {
     return state.categories
       .filter(c => c.is_active)
@@ -228,6 +258,7 @@
       dashboard: "لوحة التحكم",
       categories: "التصنيفات والبنود",
       summary: "الملخص المالي",
+      projects: "المشاريع / الأيفنتات",
     };
     $("pageTitle").textContent = titles[page] || "لوحة التحكم";
     // close mobile sidebar
@@ -237,23 +268,124 @@
     window.scrollTo({ top: 0, behavior: "smooth" });
     // refresh page-specific render
     if (page === "summary") renderSummary();
+    if (page === "projects") renderProjects();
   }
 
   // -------------------- Render --------------------
   function renderAll() {
     renderTopMeta();
+    renderProjectSelect();
     renderStats();
     renderDashboardCategorySummary();
     renderRecentItems();
     renderCategories();
     renderSummaryFilters();
     renderSummary();
+    renderProjects();
     $("navCategoryCount").textContent = String(getActiveCategories().length);
+    const navProj = $("navProjectCount");
+    if (navProj) navProj.textContent = String(getActiveProjects().length);
   }
 
   function renderTopMeta() {
     $("topbarDate").textContent = todayLabel();
     $("lastUpdated").textContent = state.lastUpdated ? formatDateTime(state.lastUpdated) : "—";
+    const proj = getCurrentProject();
+    const label = $("currentProjectLabel");
+    if (label) {
+      if (proj) {
+        const parts = [proj.project_name];
+        if (proj.event_date) parts.push(proj.event_date);
+        label.textContent = parts.join(" · ");
+      } else {
+        label.textContent = getActiveProjects().length ? "اختر مشروعًا" : "—";
+      }
+    }
+  }
+
+  function renderProjectSelect() {
+    const sel = $("projectSelect");
+    if (!sel) return;
+    const projects = getActiveProjects();
+    if (projects.length === 0) {
+      sel.innerHTML = '<option value="">لا توجد مشاريع — أضف مشروعًا</option>';
+      return;
+    }
+    const current = state.currentProjectId || "";
+    sel.innerHTML = projects.map(p => {
+      const date = p.event_date ? " (" + p.event_date + ")" : "";
+      return `<option value="${escapeHtml(p.project_id)}" ${p.project_id === current ? "selected" : ""}>${escapeHtml(p.project_name)}${escapeHtml(date)}</option>`;
+    }).join("");
+    // if current not in list, select first
+    if (!current || !projects.find(p => p.project_id === current)) {
+      state.currentProjectId = projects[0].project_id;
+      sel.value = state.currentProjectId;
+    }
+  }
+
+  function renderProjects() {
+    const container = $("projectsList");
+    const countLabel = $("projectsCountLabel");
+    if (!container) return;
+    const projects = getActiveProjects();
+    if (countLabel) countLabel.textContent = projects.length + " مشروع";
+    if (projects.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state project-empty">
+          <div class="empty-state-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></svg>
+          </div>
+          <p class="empty-state-title">لا توجد مشاريع بعد</p>
+          <p class="empty-state-text">أنشئ أول مشروع/أيفنت لتبدأ بإضافة التصنيفات والبنود الخاصة به.</p>
+          <button class="btn btn-primary" id="emptyAddProjectBtn" type="button">إضافة مشروع / أيفنت</button>
+        </div>`;
+      const b = $("emptyAddProjectBtn");
+      if (b) b.addEventListener("click", () => openProjectModal());
+      return;
+    }
+
+    // compute per-project totals from current loaded data only for selected project; for others show dash
+    // We'll compute totals by fetching? No. Simpler: show totals only for current project using loaded categories.
+    const currentTotals = computeStats();
+    container.innerHTML = projects.map(p => {
+      const isCurrent = p.project_id === state.currentProjectId;
+      const metaParts = [];
+      if (p.event_date) metaParts.push(`<span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></svg>${escapeHtml(p.event_date)}</span>`);
+      if (p.location) metaParts.push(`<span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 21s-6-5.4-6-10a6 6 0 1 1 12 0c0 4.6-6 10-6 10Z"/><circle cx="12" cy="11" r="2.5"/></svg>${escapeHtml(p.location)}</span>`);
+      if (p.notes) metaParts.push(`<span>${escapeHtml(p.notes).slice(0, 60)}${p.notes.length > 60 ? "…" : ""}</span>`);
+      const totalLine = isCurrent ? `<span class="project-badge is-current">المشروع الحالي · ${formatMoneyPlain(currentTotals.total)} ج.م</span>` : `<span class="project-badge">مشروع</span>`;
+      return `
+        <div class="project-row ${isCurrent ? "is-selected" : ""}" data-project-id="${escapeHtml(p.project_id)}">
+          <div class="project-row-main">
+            <div class="project-row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 7V3m8 4V3M4 11h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/></svg>
+            </div>
+            <div style="min-width:0">
+              <p class="project-row-name">${escapeHtml(p.project_name)}</p>
+              <div class="project-row-meta">
+                ${metaParts.join("") || '<span>بدون تاريخ / مكان</span>'}
+                ${totalLine}
+              </div>
+            </div>
+          </div>
+          <div class="project-row-actions">
+            <button class="btn btn-ghost btn-sm" data-action="select-project" data-id="${escapeHtml(p.project_id)}" type="button">${isCurrent ? "مفتوح" : "فتح"}</button>
+            <button class="btn btn-ghost btn-sm" data-action="export-project" data-id="${escapeHtml(p.project_id)}" type="button">تصدير Excel</button>
+            <button class="cat-action-btn" data-action="edit-project" data-id="${escapeHtml(p.project_id)}" title="تعديل المشروع" aria-label="تعديل المشروع">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 20h4l10.2-10.2a1 1 0 0 0 0-1.4l-2.6-2.6a1 1 0 0 0-1.4 0L4 16v4Z"/></svg>
+            </button>
+            <button class="cat-action-btn danger" data-action="delete-project" data-id="${escapeHtml(p.project_id)}" title="حذف المشروع" aria-label="حذف المشروع">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 7h14"/><path d="M9 7V5h6v2"/><path d="M7 7l1 12h8l1-12"/></svg>
+            </button>
+          </div>
+        </div>`;
+    }).join("");
+
+    // bind actions
+    qa('[data-action="select-project"]', container).forEach(btn => btn.addEventListener("click", () => selectProject(btn.dataset.id)));
+    qa('[data-action="export-project"]', container).forEach(btn => btn.addEventListener("click", () => exportProjectById(btn.dataset.id)));
+    qa('[data-action="edit-project"]', container).forEach(btn => btn.addEventListener("click", () => openProjectModal(btn.dataset.id)));
+    qa('[data-action="delete-project"]', container).forEach(btn => btn.addEventListener("click", () => confirmDeleteProject(btn.dataset.id)));
   }
 
   function renderStats() {
@@ -665,7 +797,7 @@
     m.setAttribute("aria-hidden", "true");
     if (!qa(".modal.is-open").length) document.body.style.overflow = "";
   }
-  function closeAllModals() { ["categoryModal","itemModal","confirmModal"].forEach(closeModal); }
+  function closeAllModals() { ["projectModal","categoryModal","itemModal","confirmModal"].forEach(closeModal); }
 
   function clearFieldError(inputId, errorId) {
     const input = $(inputId);
@@ -756,6 +888,7 @@
 
     try {
       if (!window.API.isConfigured()) throw new Error("لم يتم ضبط رابط الـ API بعد. افتح js/config.js وأضف رابط Google Apps Script.");
+      if (!state.currentProjectId && !id) throw new Error("أنشئ مشروعًا / أيفنتًا أولاً ثم أضف التصنيفات داخله.");
 
       if (id) {
         const existing = getCategoryById(id);
@@ -763,14 +896,14 @@
         // optimistic
         if (existing) { existing.category_name = name; existing.updated_at = new Date().toISOString(); renderAll(); }
         try {
-          await window.API.updateCategory({ category_id: id, category_name: name });
+          await window.API.updateCategory({ category_id: id, category_name: name, project_id: state.currentProjectId });
           toast("تم تحديث التصنيف بنجاح.", "success");
         } catch (err) {
           if (existing) { existing.category_name = oldName; renderAll(); }
           throw err;
         }
       } else {
-        const res = await window.API.addCategory({ category_name: name });
+        const res = await window.API.addCategory({ category_name: name, project_id: state.currentProjectId });
         // reload to get canonical ID/order
         await reloadDataSilently();
         toast("تمت إضافة التصنيف بنجاح.", "success");
@@ -819,7 +952,7 @@
     closeModal("confirmModal");
     try {
       if (!window.API.isConfigured()) throw new Error("لم يتم ضبط رابط الـ API بعد.");
-      await window.API.deleteCategory({ category_id: categoryId });
+      await window.API.deleteCategory({ category_id: categoryId, project_id: state.currentProjectId });
       // keep local as deleted (inactive)
       state.lastUpdated = new Date();
       renderTopMeta();
@@ -904,6 +1037,7 @@
           await window.API.updateItem({
             item_id: data.item_id,
             category_id: data.category_id,
+            project_id: state.currentProjectId,
             item_name: data.item_name,
             description: data.description,
             unit_cost: data.unit_cost, // null means unset
@@ -918,6 +1052,7 @@
       } else {
         await window.API.addItem({
           category_id: data.category_id,
+          project_id: state.currentProjectId,
           item_name: data.item_name,
           description: data.description,
           unit_cost: data.unit_cost,
@@ -966,7 +1101,7 @@
     closeModal("confirmModal");
     try {
       if (!window.API.isConfigured()) throw new Error("لم يتم ضبط رابط الـ API بعد.");
-      await window.API.deleteItem({ item_id: itemId, category_id: categoryId });
+      await window.API.deleteItem({ item_id: itemId, category_id: categoryId, project_id: state.currentProjectId });
       // actually remove from local array to keep clean
       cat.items = (cat.items || []).filter(i => i.item_id !== itemId);
       state.lastUpdated = new Date();
@@ -1020,6 +1155,7 @@
       await window.API.updateItemCost({
         item_id: itemId,
         category_id: categoryId,
+        project_id: state.currentProjectId,
         unit_cost: unit_cost,
         quantity: item.quantity,
       });
@@ -1040,8 +1176,402 @@
     }
   }
 
+  // -------------------- Projects --------------------
+  function openProjectModal(projectId) {
+    const p = projectId ? state.projects.find(x => x.project_id === projectId) : null;
+    $("projectModalTitle").textContent = p ? "تعديل المشروع / الأيفنت" : "إضافة مشروع / أيفنت";
+    $("projectIdInput").value = p ? p.project_id : "";
+    $("projectNameInput").value = p ? p.project_name : "";
+    $("projectDateInput").value = p ? (p.event_date || "") : "";
+    $("projectLocationInput").value = p ? (p.location || "") : "";
+    $("projectNotesInput").value = p ? (p.notes || "") : "";
+    clearFieldError("projectNameInput", "projectNameError");
+    $("projectSaveBtn").disabled = false;
+    $("projectSaveBtn").querySelector(".btn-label").textContent = "حفظ";
+    openModal("projectModal");
+    setTimeout(() => $("projectNameInput").focus(), 60);
+  }
+
+  async function handleProjectSubmit(e) {
+    e.preventDefault();
+    clearFieldError("projectNameInput", "projectNameError");
+    const id = $("projectIdInput").value.trim();
+    const name = $("projectNameInput").value.trim();
+    const event_date = $("projectDateInput").value.trim();
+    const location = $("projectLocationInput").value.trim();
+    const notes = $("projectNotesInput").value.trim();
+    if (!name) { showFieldError("projectNameInput", "projectNameError", "اسم المشروع / الأيفنت مطلوب."); return; }
+    if (name.length < 2) { showFieldError("projectNameInput", "projectNameError", "اسم المشروع قصير جدًا."); return; }
+
+    const key = "project-save";
+    if (isPending(key)) return;
+    setPending(key, true);
+    const btn = $("projectSaveBtn");
+    btn.disabled = true; btn.querySelector(".btn-label").textContent = "جارٍ الحفظ...";
+
+    try {
+      if (!window.API.isConfigured()) throw new Error("لم يتم ضبط رابط الـ API بعد. افتح js/config.js وأضف رابط Google Apps Script.");
+      if (id) {
+        const existing = state.projects.find(p => p.project_id === id);
+        const snapshot = existing ? { ...existing } : null;
+        if (existing) { existing.project_name = name; existing.event_date = event_date; existing.location = location; existing.notes = notes; existing.updated_at = new Date().toISOString(); renderAll(); }
+        try {
+          await window.API.updateProject({ project_id: id, project_name: name, event_date, location, notes });
+          toast("تم تحديث المشروع بنجاح.", "success");
+        } catch (err) {
+          if (existing && snapshot) Object.assign(existing, snapshot);
+          renderAll();
+          throw err;
+        }
+      } else {
+        const res = await window.API.addProject({ project_name: name, event_date, location, notes });
+        const newId = res && (res.project_id || res.id);
+        await loadInitialData(newId || null);
+        if (newId) state.currentProjectId = String(newId);
+        renderAll();
+        toast("تمت إضافة المشروع بنجاح.", "success");
+      }
+      state.lastUpdated = new Date();
+      renderTopMeta();
+      closeModal("projectModal");
+    } catch (err) {
+      toast(err.message || "تعذر حفظ المشروع.", "error");
+    } finally {
+      setPending(key, false);
+      btn.disabled = false; btn.querySelector(".btn-label").textContent = "حفظ";
+    }
+  }
+
+  function confirmDeleteProject(projectId) {
+    const p = state.projects.find(x => x.project_id === projectId);
+    if (!p) return;
+    openConfirm({
+      title: "حذف المشروع / الأيفنت",
+      message: `هل تريد حذف "${p.project_name}"؟`,
+      note: "سيتم حذف المشروع وكل التصنيفات والبنود التابعة له نهائيًا من النظام. يمكنك تصدير ملف Excel أولاً كنسخة احتياطية.",
+      okLabel: "حذف المشروع",
+      onOk: () => deleteProject(projectId),
+    });
+  }
+
+  async function deleteProject(projectId) {
+    const key = "project-del-" + projectId;
+    if (isPending(key)) return;
+    setPending(key, true);
+    const snapshotProjects = JSON.parse(JSON.stringify(state.projects));
+    const snapshotCats = JSON.parse(JSON.stringify(state.categories));
+    const wasCurrent = state.currentProjectId === projectId;
+    state.projects = state.projects.filter(p => p.project_id !== projectId);
+    if (wasCurrent) {
+      const next = getActiveProjects()[0];
+      state.currentProjectId = next ? next.project_id : null;
+      state.categories = [];
+    }
+    renderAll();
+    closeModal("confirmModal");
+    try {
+      if (!window.API.isConfigured()) throw new Error("لم يتم ضبط رابط الـ API بعد.");
+      await window.API.deleteProject({ project_id: projectId });
+      await loadInitialData(state.currentProjectId);
+      toast("تم حذف المشروع.", "success");
+    } catch (err) {
+      state.projects = snapshotProjects;
+      state.categories = snapshotCats;
+      if (wasCurrent) state.currentProjectId = projectId;
+      renderAll();
+      toast(err.message || "تعذر حذف المشروع.", "error");
+    } finally {
+      setPending(key, false);
+    }
+  }
+
+  async function selectProject(projectId) {
+    if (!projectId || projectId === state.currentProjectId) {
+      if (projectId && state.currentPage !== "dashboard") goToPage("dashboard");
+      return;
+    }
+    state.currentProjectId = projectId;
+    state.ui.openCategories.clear();
+    await loadInitialData(projectId);
+    renderAll();
+    if (state.currentPage === "projects") goToPage("dashboard");
+    else { renderAll(); }
+  }
+
+  async function exportProjectById(projectId) {
+    const id = projectId || state.currentProjectId;
+    const project = state.projects.find(p => p.project_id === id);
+    if (!project) { toast("اختر مشروعًا أولاً.", "warn"); return; }
+    const key = "export-" + id;
+    if (isPending(key)) return;
+    setPending(key, true);
+    try {
+      // load fresh data for this project to ensure export is accurate
+      const data = await window.API.getInitialData(id);
+      const cats = (data && Array.isArray(data.categories)) ? data.categories.map(normalizeCategory) : [];
+      const projects = (data && Array.isArray(data.projects)) ? data.projects.map(normalizeProject) : state.projects;
+      const p = projects.find(x => x.project_id === id) || project;
+      downloadProjectXlsx(p, cats);
+      toast("تم تجهيز ملف Excel.", "success");
+    } catch (err) {
+      toast(err.message || "تعذر تصدير الملف.", "error");
+    } finally {
+      setPending(key, false);
+    }
+  }
+
+  // -------------------- Excel export (.xlsx, no deps) --------------------
+  function downloadProjectXlsx(project, categories) {
+    const rows = [];
+    let grand = 0;
+    let priced = 0;
+    let unpriced = 0;
+    for (const cat of categories.filter(c => c.is_active)) {
+      const items = (cat.items || []).filter(i => i.is_active);
+      if (items.length === 0) {
+        rows.push({ category: cat.category_name, item: "—", description: "", unit: null, qty: null, total: null, status: "لا توجد بنود", notes: "" });
+        continue;
+      }
+      for (const item of items) {
+        const hasCost = item.unit_cost !== null && item.unit_cost !== undefined && item.unit_cost !== "" && Number.isFinite(Number(item.unit_cost));
+        const unit = hasCost ? Number(item.unit_cost) : null;
+        const qty = Number(item.quantity) || 0;
+        const total = hasCost ? unit * qty : null;
+        if (hasCost) { grand += total; priced++; } else { unpriced++; }
+        rows.push({
+          category: cat.category_name,
+          item: item.item_name || "",
+          description: item.description || "",
+          unit,
+          qty,
+          total,
+          status: hasCost ? "محدد" : "غير محدد",
+          notes: item.notes || ""
+        });
+      }
+    }
+
+    const summaryAoA = [
+      ["تقرير ميزانية مشروع / أيفنت"],
+      ["اسم المشروع", project.project_name || ""],
+      ["التاريخ", project.event_date || ""],
+      ["المكان", project.location || ""],
+      ["ملاحظات", project.notes || ""],
+      ["تاريخ التصدير", new Date().toLocaleString("ar-EG")],
+      [],
+      ["الإجمالي (ج.م)", grand],
+      ["عدد التصنيفات", categories.filter(c=>c.is_active).length],
+      ["عدد البنود", priced + unpriced],
+      ["بنود محددة التكلفة", priced],
+      ["بنود غير محددة التكلفة", unpriced],
+    ];
+    const itemsAoA = [
+      ["#", "التصنيف", "البند", "الوصف", "تكلفة الوحدة (ج.م)", "الكمية", "الإجمالي (ج.م)", "الحالة", "ملاحظات"],
+      ...rows.map((r, i) => [i + 1, r.category, r.item, r.description, r.unit, r.qty, r.total, r.status, r.notes]),
+      ["", "", "الإجمالي الكلي", "", "", "", grand, "", ""]
+    ];
+
+    const xlsxBlob = buildXlsx([
+      { name: "ملخص المشروع", aoa: summaryAoA },
+      { name: "بنود الميزانية", aoa: itemsAoA },
+    ]);
+    const safeName = (project.project_name || "project").replace(/[\\/:*?"<>|]+/g, "_").trim() || "project";
+    const datePart = project.event_date ? "_" + project.event_date : "";
+    downloadBlob(xlsxBlob, safeName + datePart + "_budget.xlsx");
+  }
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function xmlEsc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&apos;")
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, "");
+  }
+
+  function colLetter(n) {
+    let s = "";
+    while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
+    return s;
+  }
+
+  function buildSheetXml(aoa) {
+    let xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    xml += '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">';
+    xml += '<sheetViews><sheetView workbookViewId="0" rightToLeft="1"/></sheetViews>';
+    xml += '<sheetFormatPr defaultRowHeight="18"/>';
+    // column widths
+    const colCount = Math.max(1, ...aoa.map(r => r.length));
+    xml += '<cols>';
+    for (let c = 1; c <= colCount; c++) {
+      const w = c === 1 ? 6 : c === 2 ? 20 : c === 3 ? 28 : c === 4 ? 28 : 14;
+      xml += `<col min="${c}" max="${c}" width="${w}" bestFit="1" customWidth="1"/>`;
+    }
+    xml += '</cols>';
+    xml += '<sheetData>';
+    aoa.forEach((row, ri) => {
+      const rNum = ri + 1;
+      xml += `<row r="${rNum}">`;
+      row.forEach((cell, ci) => {
+        if (cell === null || cell === undefined || cell === "") return;
+        const ref = colLetter(ci + 1) + rNum;
+        if (typeof cell === "number" && Number.isFinite(cell)) {
+          xml += `<c r="${ref}"><v>${cell}</v></c>`;
+        } else {
+          xml += `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(cell)}</t></is></c>`;
+        }
+      });
+      xml += '</row>';
+    });
+    xml += '</sheetData></worksheet>';
+    return xml;
+  }
+
+  function buildXlsx(sheets) {
+    const enc = (s) => new TextEncoder().encode(s);
+    const files = [];
+    const now = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+    files.push({ path: "[Content_Types].xml", data: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  ${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join("\n  ")}
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
+  <Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>
+</Types>`) });
+    files.push({ path: "_rels/.rels", data: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>
+</Relationships>`) });
+    files.push({ path: "docProps/app.xml", data: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><Application>Content Budget System</Application></Properties>`) });
+    files.push({ path: "docProps/core.xml", data: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:creator>Content Budget System</dc:creator><cp:lastModifiedBy>Content Budget System</cp:lastModifiedBy><dcterms:created xsi:type="dcterms:W3CDTF">${now}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${now}</dcterms:modified></cp:coreProperties>`) });
+    files.push({ path: "xl/workbook.xml", data: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <bookViews><workbookView activeTab="0"/></bookViews>
+  <sheets>
+    ${sheets.map((sh, i) => `<sheet name="${xmlEsc(sh.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("\n    ")}
+  </sheets>
+</workbook>`) });
+    files.push({ path: "xl/_rels/workbook.xml.rels", data: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join("\n  ")}
+  <Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`) });
+    files.push({ path: "xl/styles.xml", data: enc(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Arial"/><family val="2"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs></styleSheet>`) });
+    sheets.forEach((sh, i) => {
+      files.push({ path: `xl/worksheets/sheet${i + 1}.xml`, data: enc(buildSheetXml(sh.aoa)) });
+    });
+    return makeZip(files);
+  }
+
+  function crc32(bytes) {
+    // build table
+    let c;
+    const table = crc32._t || (crc32._t = (() => {
+      const t = new Uint32Array(256);
+      for (let n = 0; n < 256; n++) {
+        c = n;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        t[n] = c >>> 0;
+      }
+      return t;
+    })());
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) crc = (table[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8)) >>> 0;
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function dosDateTime(d) {
+    const year = Math.max(1980, d.getFullYear());
+    const dosTime = ((d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2)) & 0xFFFF;
+    const dosDate = (((year - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate()) & 0xFFFF;
+    return { dosTime, dosDate };
+  }
+
+  function makeZip(files) {
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+    const now = dosDateTime(new Date());
+    const enc = new TextEncoder();
+    for (const file of files) {
+      const nameBytes = enc.encode(file.path);
+      const data = file.data;
+      const crc = crc32(data);
+      const size = data.length;
+      const local = new Uint8Array(30 + nameBytes.length);
+      const v = new DataView(local.buffer);
+      v.setUint32(0, 0x04034b50, true);
+      v.setUint16(4, 20, true); // version
+      v.setUint16(6, 0, true); // flags
+      v.setUint16(8, 0, true); // method store
+      v.setUint16(10, now.dosTime, true);
+      v.setUint16(12, now.dosDate, true);
+      v.setUint32(14, crc, true);
+      v.setUint32(18, size, true);
+      v.setUint32(22, size, true);
+      v.setUint16(26, nameBytes.length, true);
+      v.setUint16(28, 0, true);
+      local.set(nameBytes, 30);
+      localParts.push(local, data);
+
+      const central = new Uint8Array(46 + nameBytes.length);
+      const cv = new DataView(central.buffer);
+      cv.setUint32(0, 0x02014b50, true);
+      cv.setUint16(4, 20, true);
+      cv.setUint16(6, 20, true);
+      cv.setUint16(8, 0, true);
+      cv.setUint16(10, 0, true);
+      cv.setUint16(12, now.dosTime, true);
+      cv.setUint16(14, now.dosDate, true);
+      cv.setUint32(16, crc, true);
+      cv.setUint32(20, size, true);
+      cv.setUint32(24, size, true);
+      cv.setUint16(28, nameBytes.length, true);
+      cv.setUint16(30, 0, true);
+      cv.setUint16(32, 0, true);
+      cv.setUint16(34, 0, true);
+      cv.setUint16(36, 0, true);
+      cv.setUint32(38, 0, true);
+      cv.setUint32(42, offset, true);
+      central.set(nameBytes, 46);
+      centralParts.push(central);
+
+      offset += local.length + data.length;
+    }
+    let centralSize = 0;
+    for (const p of centralParts) centralSize += p.length;
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(4, 0, true);
+    ev.setUint16(6, 0, true);
+    ev.setUint16(8, files.length, true);
+    ev.setUint16(10, files.length, true);
+    ev.setUint32(12, centralSize, true);
+    ev.setUint32(16, offset, true);
+    ev.setUint16(20, 0, true);
+    return new Blob([...localParts, ...centralParts, eocd], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  }
+
   // -------------------- Data loading --------------------
-  async function loadInitialData() {
+  async function loadInitialData(preferredProjectId) {
     showLoading(true, "يتم الاتصال بقاعدة البيانات...");
     setConnection("checking", "جارٍ التحقق...", "Google Sheets");
 
@@ -1049,6 +1579,7 @@
       if (!window.API.isConfigured()) {
         // No API configured: show UI but with clear setup warning
         state.categories = [];
+        state.projects = [];
         setConnection("warn", "غير متصل", "أضف رابط API في config.js");
         $("footerStatus").textContent = "وضع الإعداد: لم يتم ربط Google Apps Script بعد";
         renderAll();
@@ -1058,7 +1589,8 @@
         return;
       }
 
-      const data = await window.API.getInitialData();
+      const requestedProjectId = preferredProjectId || state.currentProjectId || null;
+      const data = await window.API.getInitialData(requestedProjectId);
       applyServerData(data);
       state.lastUpdated = new Date();
       setConnection("ok", "متصل", "Google Sheets");
@@ -1066,7 +1598,7 @@
       renderAll();
       // open first category by default for convenience
       const cats = getActiveCategories();
-      if (cats.length > 0) state.ui.openCategories.add(cats[0].category_id);
+      if (cats.length > 0 && state.ui.openCategories.size === 0) state.ui.openCategories.add(cats[0].category_id);
       renderCategories();
       showLoading(false);
     } catch (err) {
@@ -1082,16 +1614,26 @@
 
   async function reloadDataSilently() {
     if (!window.API.isConfigured()) return;
-    const data = await window.API.getInitialData();
+    const data = await window.API.getInitialData(state.currentProjectId);
     applyServerData(data);
     state.lastUpdated = new Date();
     renderAll();
   }
 
   function applyServerData(data) {
-    // data shape: { categories: [ {.., items:[..]} ] }
+    // data shape: { projects:[], categories: [ {.., items:[..]} ], selected_project_id }
     const cats = (data && Array.isArray(data.categories)) ? data.categories : [];
+    const projects = (data && Array.isArray(data.projects)) ? data.projects : [];
     state.categories = cats.map(normalizeCategory);
+    if (projects.length > 0 || Array.isArray(data.projects)) {
+      state.projects = projects.map(normalizeProject);
+    }
+    const selected = data && (data.selected_project_id || data.project_id);
+    if (selected) {
+      state.currentProjectId = String(selected);
+    } else if (!state.currentProjectId && state.projects.length > 0) {
+      state.currentProjectId = state.projects[0].project_id;
+    }
   }
 
   function showSetupBanner(message) {
@@ -1137,6 +1679,23 @@
     // Top add
     $("topAddCategoryBtn").addEventListener("click", () => openCategoryModal());
     $("addCategoryBtn").addEventListener("click", () => openCategoryModal());
+    const addProjBtn = $("addProjectBtn");
+    if (addProjBtn) addProjBtn.addEventListener("click", () => openProjectModal());
+
+    // Project switcher / export
+    const projectSelect = $("projectSelect");
+    if (projectSelect) projectSelect.addEventListener("change", (e) => {
+      const id = e.target.value;
+      if (id) selectProject(id);
+    });
+    const exportBtn = $("exportProjectBtn");
+    if (exportBtn) exportBtn.addEventListener("click", () => exportProjectById(state.currentProjectId));
+
+    // Project modal
+    $("projectModalBackdrop").addEventListener("click", () => closeModal("projectModal"));
+    $("projectModalClose").addEventListener("click", () => closeModal("projectModal"));
+    $("projectCancelBtn").addEventListener("click", () => closeModal("projectModal"));
+    $("projectForm").addEventListener("submit", handleProjectSubmit);
 
     // Category modal
     $("categoryModalBackdrop").addEventListener("click", () => closeModal("categoryModal"));

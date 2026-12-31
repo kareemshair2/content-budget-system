@@ -75,9 +75,13 @@
   // Public API
   const api = {
     isConfigured,
-    getInitialData: () => request("getInitialData"),
-    getDashboardData: () => request("getDashboardData"),
-    getCategories: () => request("getCategories"),
+    getInitialData: (projectId) => request("getInitialData", projectId ? { project_id: projectId } : {}),
+    getDashboardData: (projectId) => request("getDashboardData", projectId ? { project_id: projectId } : {}),
+    getCategories: (projectId) => request("getCategories", projectId ? { project_id: projectId } : {}),
+    getProjects: () => request("getProjects"),
+    addProject: (data) => request("addProject", data),
+    updateProject: (data) => request("updateProject", data),
+    deleteProject: (data) => request("deleteProject", data),
     addCategory: (data) => request("addCategory", data),
     updateCategory: (data) => request("updateCategory", data),
     deleteCategory: (data) => request("deleteCategory", data),

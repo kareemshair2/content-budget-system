@@ -353,9 +353,13 @@ function bulkSoftDelete_(sheetName, idsSet) {
 function invalidateCache_() {
   try {
     var cache = CacheService.getScriptCache();
-    cache.remove(APP.CACHE_INITIAL);
-    cache.remove('initial_data_v1');
-    cache.remove('dashboard_v1');
+    var keys = [APP.CACHE_INITIAL, APP.CACHE_INITIAL + '_all', 'initial_data_v1', 'dashboard_v1'];
+    // also clear per-project caches
+    try {
+      var projects = getActiveProjects_();
+      for (var i = 0; i < projects.length; i++) keys.push(APP.CACHE_INITIAL + '_' + String(projects[i].project_id));
+    } catch (e2) { /* ignore */ }
+    cache.removeAll(keys);
   } catch (e) { /* ignore */ }
 }
 
@@ -558,13 +562,32 @@ function getInitialData(payload) {
   try { ensureSetup_(); }
   finally { lock.releaseLock(); }
 
+  var requestedId = payload.project_id ? String(payload.project_id).trim() : '';
+  var projects = getActiveProjects_();
+  var selectedId = requestedId;
+  if (!selectedId && projects.length > 0) selectedId = String(projects[0].project_id);
+  // validate requested id belongs to active projects
+  if (selectedId) {
+    var found = false;
+    for (var i = 0; i < projects.length; i++) { if (String(projects[i].project_id) === selectedId) { found = true; break; } }
+    if (!found && projects.length > 0) selectedId = String(projects[0].project_id);
+    else if (!found) selectedId = '';
+  }
+
   var cache = CacheService.getScriptCache();
-  var key = payload.project_id ? (APP.CACHE_INITIAL + '_' + String(payload.project_id)) : APP.CACHE_INITIAL;
+  var key = selectedId ? (APP.CACHE_INITIAL + '_' + selectedId) : (APP.CACHE_INITIAL + '_all');
   var cached = cache.get(key);
   if (cached) {
-    try { return JSON.parse(cached); } catch (e) { /* ignore */ }
+    try {
+      var parsed = JSON.parse(cached);
+      parsed.selected_project_id = selectedId || null;
+      parsed.projects = projects; // always include fresh project list
+      return parsed;
+    } catch (e) { /* ignore */ }
   }
-  var data = buildInitialData_(payload.project_id ? String(payload.project_id) : null);
+  var data = buildInitialData_(selectedId || null);
+  data.selected_project_id = selectedId || null;
+  data.projects = projects;
   try { cache.put(key, JSON.stringify(data), 120); } catch (e) { /* ignore */ }
   return data;
 }
