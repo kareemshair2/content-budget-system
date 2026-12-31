@@ -188,6 +188,27 @@
     };
   }
 
+  // -------------------- Local cache (fast load) --------------------
+  function cacheKey(projectId) { return "cbs_cache_v2_" + (projectId || "none"); }
+  function persistCache() {
+    try {
+      if (!state.currentProjectId) return;
+      const payload = { projects: state.projects, categories: state.categories, currentProjectId: state.currentProjectId, savedAt: new Date().toISOString() };
+      localStorage.setItem(cacheKey(state.currentProjectId), JSON.stringify(payload));
+      localStorage.setItem("cbs_cache_v2_last_project", state.currentProjectId);
+    } catch (e) { /* ignore quota */ }
+  }
+  function loadCache(projectId) {
+    try {
+      const raw = localStorage.getItem(cacheKey(projectId));
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch (e) { return null; }
+  }
+  function getLastCachedProjectId() {
+    try { return localStorage.getItem("cbs_cache_v2_last_project"); } catch (e) { return null; }
+  }
+
   // -------------------- Derived data --------------------
   function getActiveProjects() {
     return state.projects
@@ -903,17 +924,39 @@
           throw err;
         }
       } else {
-        const res = await window.API.addCategory({ category_name: name, project_id: state.currentProjectId });
-        // reload to get canonical ID/order
-        await reloadDataSilently();
-        toast("تمت إضافة التصنيف بنجاح.", "success");
-        // open the new category
-        const newId = res && (res.category_id || res.id);
-        if (newId) state.ui.openCategories.add(String(newId));
-        renderCategories();
+        // optimistic add
+        const tempId = "tmp_" + Date.now() + "_" + Math.random().toString(36).slice(2,7);
+        const tempCat = normalizeCategory({ category_id: tempId, project_id: state.currentProjectId, category_name: name, display_order: getActiveCategories().length + 1, is_active: true, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), items: [] });
+        state.categories.push(tempCat);
+        state.ui.openCategories.add(tempId);
+        renderAll();
+        closeModal("categoryModal");
+        try {
+          const res = await window.API.addCategory({ category_name: name, project_id: state.currentProjectId });
+          const newId = res && (res.category_id || res.id);
+          if (newId) {
+            tempCat.category_id = String(newId);
+            tempCat.display_order = Number(res.display_order ?? tempCat.display_order);
+            state.ui.openCategories.delete(tempId);
+            state.ui.openCategories.add(String(newId));
+          }
+          persistCache();
+          renderAll();
+          toast("تمت إضافة التصنيف بنجاح.", "success");
+        } catch (err) {
+          // rollback
+          state.categories = state.categories.filter(c => c.category_id !== tempId);
+          state.ui.openCategories.delete(tempId);
+          renderAll();
+          throw err;
+        }
+        state.lastUpdated = new Date();
+        renderTopMeta();
+        return;
       }
       state.lastUpdated = new Date();
       renderTopMeta();
+      persistCache();
       closeModal("categoryModal");
     } catch (err) {
       toast(err.message || "تعذر حفظ التصنيف.", "error");
@@ -956,6 +999,7 @@
       // keep local as deleted (inactive)
       state.lastUpdated = new Date();
       renderTopMeta();
+      persistCache();
       toast("تم حذف التصنيف.", "success");
     } catch (err) {
       state.categories = snapshot;
@@ -1050,22 +1094,56 @@
           throw err;
         }
       } else {
-        await window.API.addItem({
+        // optimistic add
+        const tempId = "tmp_" + Date.now() + "_" + Math.random().toString(36).slice(2,7);
+        const tempItem = normalizeItem({
+          item_id: tempId,
           category_id: data.category_id,
-          project_id: state.currentProjectId,
           item_name: data.item_name,
           description: data.description,
           unit_cost: data.unit_cost,
           quantity: data.quantity,
           notes: data.notes,
+          display_order: (cat.items || []).length + 1,
+          is_active: true,
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
         });
-        await reloadDataSilently();
+        if (!cat.items) cat.items = [];
+        cat.items.push(tempItem);
         state.ui.openCategories.add(data.category_id);
-        renderCategories();
-        toast("تمت إضافة البند بنجاح.", "success");
+        renderAll();
+        closeModal("itemModal");
+        try {
+          const res = await window.API.addItem({
+            category_id: data.category_id,
+            project_id: state.currentProjectId,
+            item_name: data.item_name,
+            description: data.description,
+            unit_cost: data.unit_cost,
+            quantity: data.quantity,
+            notes: data.notes,
+          });
+          const newId = res && (res.item_id || res.id);
+          if (newId) {
+            tempItem.item_id = String(newId);
+            if (res.display_order !== undefined) tempItem.display_order = Number(res.display_order);
+          }
+          persistCache();
+          renderAll();
+          toast("تمت إضافة البند بنجاح.", "success");
+        } catch (err) {
+          cat.items = (cat.items || []).filter(i => i.item_id !== tempId);
+          renderAll();
+          throw err;
+        }
+        state.lastUpdated = new Date();
+        renderTopMeta();
+        return;
       }
       state.lastUpdated = new Date();
       renderTopMeta();
+      persistCache();
       closeModal("itemModal");
     } catch (err) {
       toast(err.message || "تعذر حفظ البند.", "error");
@@ -1106,6 +1184,7 @@
       cat.items = (cat.items || []).filter(i => i.item_id !== itemId);
       state.lastUpdated = new Date();
       renderAll();
+      persistCache();
       toast("تم حذف البند.", "success");
     } catch (err) {
       cat.items = snapshot;
@@ -1161,6 +1240,7 @@
       });
       state.lastUpdated = new Date();
       renderTopMeta();
+      persistCache();
       toast("تم حفظ التكلفة.", "success");
     } catch (err) {
       // rollback
@@ -1226,10 +1306,20 @@
       } else {
         const res = await window.API.addProject({ project_name: name, event_date, location, notes });
         const newId = res && (res.project_id || res.id);
-        await loadInitialData(newId || null);
-        if (newId) state.currentProjectId = String(newId);
+        const newProj = normalizeProject(res && res.project_id ? res : { project_id: newId, project_name: name, event_date, location, notes, is_active: true });
+        if (newId) newProj.project_id = String(newId);
+        state.projects.push(newProj);
+        state.currentProjectId = newProj.project_id;
+        state.categories = [];
+        state.ui.openCategories.clear();
+        closeModal("projectModal");
         renderAll();
+        // load in background (no blocking overlay)
+        loadInitialData(state.currentProjectId).catch(() => {});
         toast("تمت إضافة المشروع بنجاح.", "success");
+        state.lastUpdated = new Date();
+        renderTopMeta();
+        return;
       }
       state.lastUpdated = new Date();
       renderTopMeta();
@@ -1286,16 +1376,17 @@
   }
 
   async function selectProject(projectId) {
-    if (!projectId || projectId === state.currentProjectId) {
-      if (projectId && state.currentPage !== "dashboard") goToPage("dashboard");
+    if (!projectId) return;
+    if (projectId === state.currentProjectId) {
+      if (state.currentPage === "projects") goToPage("dashboard");
       return;
     }
     state.currentProjectId = projectId;
     state.ui.openCategories.clear();
-    await loadInitialData(projectId);
+    state.categories = [];
     renderAll();
     if (state.currentPage === "projects") goToPage("dashboard");
-    else { renderAll(); }
+    await loadInitialData(projectId);
   }
 
   async function exportProjectById(projectId) {
@@ -1572,12 +1663,33 @@
 
   // -------------------- Data loading --------------------
   async function loadInitialData(preferredProjectId) {
-    showLoading(true, "يتم الاتصال بقاعدة البيانات...");
-    setConnection("checking", "جارٍ التحقق...", "Google Sheets");
+    const requestedProjectId = preferredProjectId || state.currentProjectId || getLastCachedProjectId() || null;
+
+    // show cached data instantly if available
+    const cached = requestedProjectId ? loadCache(requestedProjectId) : null;
+    const hasUI = state.projects.length > 0 || state.categories.length > 0;
+    if (cached && Array.isArray(cached.categories)) {
+      state.projects = Array.isArray(cached.projects) ? cached.projects.map(normalizeProject) : state.projects;
+      state.categories = cached.categories.map(normalizeCategory);
+      state.currentProjectId = requestedProjectId;
+      state.lastUpdated = cached.savedAt ? new Date(cached.savedAt) : null;
+      setConnection("checking", "جارٍ التحديث...", "Google Sheets");
+      renderAll();
+      const cats = getActiveCategories();
+      if (cats.length > 0 && state.ui.openCategories.size === 0) state.ui.openCategories.add(cats[0].category_id);
+      renderCategories();
+      showLoading(false);
+    } else if (hasUI) {
+      // UI already visible (e.g. just created a project) — refresh in background
+      setConnection("checking", "جارٍ التحديث...", "Google Sheets");
+      showLoading(false);
+    } else {
+      showLoading(true, "يتم الاتصال بقاعدة البيانات...");
+      setConnection("checking", "جارٍ التحقق...", "Google Sheets");
+    }
 
     try {
       if (!window.API.isConfigured()) {
-        // No API configured: show UI but with clear setup warning
         state.categories = [];
         state.projects = [];
         setConnection("warn", "غير متصل", "أضف رابط API في config.js");
@@ -1589,12 +1701,12 @@
         return;
       }
 
-      const requestedProjectId = preferredProjectId || state.currentProjectId || null;
       const data = await window.API.getInitialData(requestedProjectId);
       applyServerData(data);
       state.lastUpdated = new Date();
       setConnection("ok", "متصل", "Google Sheets");
       $("footerStatus").textContent = "متصل بقاعدة البيانات";
+      persistCache();
       renderAll();
       // open first category by default for convenience
       const cats = getActiveCategories();
@@ -1603,12 +1715,20 @@
       showLoading(false);
     } catch (err) {
       console.error(err);
-      setConnection("error", "تعذر الاتصال", "تحقق من الرابط أو النشر");
-      $("footerStatus").textContent = "فشل الاتصال";
-      renderAll();
-      showLoading(false);
-      toast(err.message || "تعذر تحميل البيانات.", "error");
-      showSetupBanner(err.message);
+      if (state.categories.length > 0 || state.projects.length > 0) {
+        // keep cached view
+        setConnection("error", "يعمل بدون اتصال", "تعذر التحديث — البيانات المعروضة من آخر نسخة محفوظة");
+        $("footerStatus").textContent = "تعذر التحديث (تُعرض آخر نسخة محفوظة)";
+        showLoading(false);
+        toast("تعذر التحديث من الخادم. يتم عرض آخر نسخة محفوظة.", "warn");
+      } else {
+        setConnection("error", "تعذر الاتصال", "تحقق من الرابط أو النشر");
+        $("footerStatus").textContent = "فشل الاتصال";
+        renderAll();
+        showLoading(false);
+        toast(err.message || "تعذر تحميل البيانات.", "error");
+        showSetupBanner(err.message);
+      }
     }
   }
 

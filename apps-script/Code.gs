@@ -555,12 +555,25 @@ function buildInitialData_(projectId) {
 
 // -------------------- Read API --------------------
 
-function getInitialData(payload) {
-  payload = payload || {};
+function ensureSetupFast_() {
+  // Fast path: skip heavy setup if already initialized (cached for 6 hours)
+  try {
+    var cache = CacheService.getScriptCache();
+    if (cache.get('setup_ok_v2') === '1') return;
+  } catch (e) {}
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
-  try { ensureSetup_(); }
-  finally { lock.releaseLock(); }
+  try {
+    ensureSetup_();
+    try { CacheService.getScriptCache().put('setup_ok_v2', '1', 21600); } catch (e2) {}
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function getInitialData(payload) {
+  payload = payload || {};
+  ensureSetupFast_();
 
   var requestedId = payload.project_id ? String(payload.project_id).trim() : '';
   var projects = getActiveProjects_();
@@ -594,10 +607,7 @@ function getInitialData(payload) {
 
 function getDashboardData(payload) {
   payload = payload || {};
-  var lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try { ensureSetup_(); }
-  finally { lock.releaseLock(); }
+  ensureSetupFast_();
 
   var data = buildInitialData_(payload.project_id ? String(payload.project_id) : null);
   var total = 0, itemCount = 0, priced = 0, unpriced = 0;
@@ -630,15 +640,12 @@ function getDashboardData(payload) {
 
 function getCategories(payload) {
   payload = payload || {};
-  ensureSetup_();
+  ensureSetupFast_();
   return buildInitialData_(payload.project_id ? String(payload.project_id) : null).categories;
 }
 
 function getProjects() {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try { ensureSetup_(); }
-  finally { lock.releaseLock(); }
+  ensureSetupFast_();
   return getActiveProjects_();
 }
 
